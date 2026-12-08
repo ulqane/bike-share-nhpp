@@ -4,7 +4,8 @@
 
 library(tidyverse)
 library(testthat)
-source("bike_functions.R")
+source("../bike_functions.R")
+source("../bike_placement_functions.R")
 
 # ---- estimate_arrival_rates() ----
 
@@ -104,4 +105,120 @@ expect_error(simulate_arrivals(mutate(constant_rates, rate = -1),
                                t0, t0 + days(1)),
              "rates must be nonnegative")
 
-cat("All checks passed.\n")
+
+# ---- fill_na_rates() ----
+
+# Pair A->B has rates 2, 4 -> NA averaged as mean of 3
+# Pair B->A has only NAs -> averaged to 0
+raw_na_rates <- tibble(
+  origin = c("A", "A", "A", "B", "B"),
+  destination = c("B", "B", "B", "A", "A"),
+  hour = c(0, 1, 2, 0, 1),
+  rate = c(2, 4, NA_real_, NA_real_, NA_real_)
+)
+filled_rates <- fill_na_rates(raw_na_rates)
+expect_false(any(is.na(filled_rates$rate)))
+expect_equal(filled_rates$rate, c(2, 4, 3, 0, 0))
+
+# invalid inputs
+expect_error(fill_na_rates(tibble(origin = "A")),
+             "must be a data frame with columns")
+
+
+# ---- create_placements() ----
+
+# 10 bikes across 3 stations -> 4, 3, 3 even split
+even_5 <- create_placements(c("C", "A", "B", "R", "B"), fleet_size = 5, strategy = "even")
+expect_equal(names(even_5), c("A", "B", "C"))
+expect_equal(sum(even_5), 5)
+expect_equal(as.integer(even_5), c(2, 2, 1))
+
+# Estimated split: A has 60% of demand, B has 40%, C has 0%
+est_rates <- tibble(
+  origin = c("A", "B"),
+  destination = c("B", "A"),
+  hour = c(8, 8),
+  rate = c(6, 4)
+)
+est_10 <- create_placements(c("A", "B", "C"), fleet_size = 10,
+                            strategy = "estimated_demand", rates = est_rates)
+expect_equal(sum(est_10), 10)
+expect_equal(est_10[["A"]], 6)
+expect_equal(est_10[["B"]], 4)
+expect_equal(est_10[["C"]], 0)
+
+# invalid inputs
+expect_equal(create_placements(c("A", "B"), fleet_size = 0, strategy = "even"),
+             c(A = 0, B = 0))
+expect_error(create_placements(c("A", "B"), fleet_size = -5, strategy = "even"),
+             "non-negative integer")
+expect_error(create_placements(c("A", "B"), fleet_size = 10, strategy = "bad"),
+             "either be even or estimated_demand")
+
+# ---- evaluate_placement() ----
+
+# A = 1, B = 0
+# 1) 08:00 A -> B: served           (A=0, B=1)
+# 2) 08:05 A -> B: unserved         (A=0, B=1)
+# 3) 08:10 B -> B: served           (A=0, B=1)
+initial_count <- c(A = 1, B = 0)
+requests <- tibble(
+  origin = c("A", "A", "B"),
+  destination = c("B", "B", "B"),
+  arrival_time = ymd_hms(c("2025-01-01 08:00:00",
+                           "2025-01-01 08:05:00",
+                           "2025-01-01 08:10:00"), tz = "UTC")
+)
+evaluation <- evaluate_placement(initial_count, requests)
+
+expect_equal(evaluation$served, 2)
+expect_equal(evaluation$unserved, 1)
+expect_equal(evaluation$served + evaluation$unserved, nrow(requests))
+expect_equal(evaluation$service_rate, 2 / 3)
+expect_true(all(evaluation$final_inventory >= 0))
+expect_equal(evaluation$final_inventory, c(A = 0, B = 1))
+expect_equal(sum(evaluation$final_inventory), sum(initial_count))
+
+# Empty table returns 0 served/unserved and everything unchanged
+empty_eval <- evaluate_placement(initial_count, requests[0, ])
+expect_equal(empty_eval$served, 0)
+expect_equal(empty_eval$unserved, 0)
+expect_true(is.na(empty_eval$service_rate))
+expect_equal(empty_eval$final_inventory, initial_count)
+
+# invalid inputs
+expect_error(evaluate_placement(c(A = -1, B = 2), requests),
+             "named vector of non-negative integers")
+expect_error(evaluate_placement(c(A = 1, B = 0), tibble(origin = "A")),
+             "must be a data frame with columns")
+expect_error(evaluate_placement(c(A = 1), requests),
+             "must exist in initial_count")
+
+# ---- simulate_placement_comparison() ----
+
+set.seed(1560)
+tiny_rates <- tibble(origin = "A", destination = "B", hour = 0:23, rate = 2)
+placements_list <- list(
+  even = c(A = 1, B = 1),
+  estimated_demand = c(A = 2, B = 0)
+)
+comparison <- simulate_placement_comparison(
+  tiny_rates,
+  placements_list,
+  t0,
+  t0 + days(1),
+  n_days = 5
+)
+expect_equal(nrow(comparison), 10)
+expect_equal(
+  comparison$total_requests[comparison$strategy == "even"],
+  comparison$total_requests[comparison$strategy == "estimated_demand"]
+)
+
+# invalid inputs
+expect_error(simulate_placement_comparison(
+  tiny_rates, list(c(A = 1)), t0, t0 + days(1)),"named list")
+expect_error(simulate_placement_comparison(
+  tiny_rates, placements_list, t0, t0 + days(1), n_days = 0),"positive integer")
+
+cat("All checks passed. Certainly.\n")

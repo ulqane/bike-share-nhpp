@@ -1,4 +1,4 @@
-# Bike-share NHPP functions
+# Bike-share NHPP Simulation and Recommendation
 
 R functions for STAT 1560 Week 11 that model bike-share requests as a non-homogeneous Poisson process with hourly rates.
 
